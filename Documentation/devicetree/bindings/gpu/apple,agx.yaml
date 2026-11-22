@@ -65,6 +65,16 @@ properties:
 
   dma-noncoherent: true
 
+  '#thermal-sensor-cells':
+    const: 0
+    description:
+      Present when a thermal zone names the GPU as its sensor to describe the
+      driver's GPU thermal limit. The driver applies the zone's first passive
+      trip to its own SoC die reading. It lowers the GPU performance state at
+      or above the trip temperature and raises it again at or below the trip
+      temperature minus the hysteresis. Without such a zone the driver keeps
+      its conservative defaults.
+
   mboxes:
     minItems: 1
     maxItems: 2
