@@ -16,6 +16,37 @@
 / {
 	compatible = "apple,j615", "apple,t8122", "apple,arm-platform";
 	model = "Apple MacBook Air (15-inch, M3, 2024)";
+
+	thermal-zones {
+		/*
+		 * The GPU's thermal limit. The GPU driver applies the passive
+		 * trip itself to the hottest SoC die reading (every key of the
+		 * SMC hwmon node's apple,soc-die-keys, not only the GPU's). It
+		 * lowers the performance state at or above the trip and raises
+		 * it again at or below the trip minus the hysteresis, up to
+		 * state 8. At 8 C above the trip it drops to state 2. Without
+		 * this zone the GPU stays at state 2 with 80 C and 10 C.
+		 *
+		 * 90 C with 3 C comes from J615 runs on the 14.7 firmware,
+		 * whose ADT gives a 94 C GPU die target that no boot loader
+		 * passes on that firmware. A 600 s GPU load held the hottest
+		 * GPU key at 93.8 C with no missed frames, at 289 fps against
+		 * 218 fps for 80 C with 10 C. At 92 C the GPU keys passed
+		 * 94 C. Critical is then 98 C, below the 110 C critical trip
+		 * of the CPU zones.
+		 */
+		gpu-thermal {
+			thermal-sensors = <&gpu>;
+
+			trips {
+				trip-limit {
+					temperature = <90000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+			};
+		};
+	};
 };
 
 /*
@@ -24,6 +55,10 @@
  */
 &pmp_report {
 	apple,cpu-memory-floor = <0x21 2 0x25 4>;
+};
+
+&gpu {
+	#thermal-sensor-cells = <0>;
 };
 
 &dcp {

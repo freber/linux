@@ -20,3 +20,16 @@
 &mtp_mt {
 	apple,power-method = <2>;
 };
+
+/*
+ * The GPU thermal limit of t8122-j615.dts was measured on the 14.7
+ * firmware only. Without the zone this firmware keeps the GPU at state 2
+ * with 80 C and 10 C until it is measured and its tree gives its own trip.
+ */
+&{/thermal-zones} {
+	/delete-node/ gpu-thermal;
+};
+
+&gpu {
+	/delete-property/ #thermal-sensor-cells;
+};
