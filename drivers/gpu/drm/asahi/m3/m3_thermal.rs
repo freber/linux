@@ -32,9 +32,12 @@
 //!   * no zone, a zone that cannot be read, a reading outside 10..=125 C, one older than 3 s
 //!     or one that has not changed at all for 60 s: the safe cap at once.
 //!
-//! Both are overrides. Unset, `hot` is 90 C with a gap of 3 C on a T8122 whose device tree
-//! marks its SoC die key list complete (`apple,soc-die-keys-complete`) and 80 C with a gap of
-//! 10 C elsewhere (`m3_thermal_policy::resolve_thresholds`).
+//! Both are overrides. Unset, `hot` and the gap are the temperature and hysteresis of the
+//! passive trip of the GPU's thermal zone where the device tree describes one (90 C and 3 C on
+//! the J615, `m3_thermal_policy::LimitTrip`). Elsewhere they are 80 C with a gap of 10 C
+//! (`m3_thermal_policy::resolve_thresholds`). The driver never reads the ADT's GPU die target
+//! (94 C on the J615's 14.7 firmware), which no boot loader passes on that firmware; the trip
+//! is set below it.
 //!
 //! The general defaults leave a wide margin below the limits the boot firmware's device tree
 //! gives this machine (a 94 C GPU die target and a 111 C SoC-hot temperature), because the
@@ -77,7 +80,7 @@ use crate::{
     m3::m3_adt_config::PstatePolicy,
     m3::m3_params,
     m3::m3_thermal_policy::{
-        clamp_thresholds, resolve_thresholds, Change, Policy, Reading, Source, ThermalMode, Why, S,
+        clamp_thresholds, resolve_thresholds, Change, LimitTrip, Policy, Reading, Source, ThermalMode, Why, S,
     },
 };
 
@@ -250,17 +253,16 @@ pub(crate) struct Governor {
     /// The `asahi.m3_thermal_hot` and `asahi.m3_thermal_cool_gap` values last applied, as
     /// written (unset, or before clamping).
     requested: (u64, u64),
-    /// Whether the device tree marks the SoC die key list of this T8122 complete, which selects
-    /// the defaults of both parameters.
-    die_keys_complete: bool,
+    /// The GPU thermal zone's passive trip, which gives the defaults of both parameters.
+    limit_trip: Option<LimitTrip>,
 }
 
 impl Governor {
     /// The governor for `policy`. Starts the sensor work item unless the limit is off.
     pub(crate) fn new(dev: &device::Device, pstates: &PstatePolicy) -> Result<Self> {
         let requested = m3_params::thermal_threshold_params();
-        let die_keys_complete = pstates.die_keys_complete;
-        let (hot_c, gap_c) = resolve_thresholds(requested.0, requested.1, die_keys_complete);
+        let limit_trip = pstates.limit_trip;
+        let (hot_c, gap_c) = resolve_thresholds(requested.0, requested.1, limit_trip);
         let (hot, gap, clamped) = clamp_thresholds(hot_c, gap_c);
         let base = Time::now();
         let mut policy = Policy::new(
@@ -282,7 +284,7 @@ impl Governor {
             peak: 0,
             lines: 0,
             requested,
-            die_keys_complete,
+            limit_trip,
         };
         if governor.mode == ThermalMode::Off {
             return Ok(governor);
@@ -338,7 +340,7 @@ impl Governor {
     fn log_clamped(&self, dev: &device::Device) {
         let (cool, hot, _) = self.policy.thresholds();
         let (hot_c, gap_c) =
-            resolve_thresholds(self.requested.0, self.requested.1, self.die_keys_complete);
+            resolve_thresholds(self.requested.0, self.requested.1, self.limit_trip);
         dev_info!(
             dev,
             "M3: asahi.m3_thermal_hot {} and asahi.m3_thermal_cool_gap {} clamped to {} and {} ({}..={} C and {}..={} C)\n",
@@ -361,7 +363,7 @@ impl Governor {
             return;
         }
         self.requested = requested;
-        let (hot_c, gap_c) = resolve_thresholds(requested.0, requested.1, self.die_keys_complete);
+        let (hot_c, gap_c) = resolve_thresholds(requested.0, requested.1, self.limit_trip);
         let (hot, gap, clamped) = clamp_thresholds(hot_c, gap_c);
         if clamped {
             self.log_clamped(dev);

@@ -38,12 +38,12 @@ pub(crate) const PSTATE_FALLBACK: u32 = 2;
 /// is lowered to it, so the GPU still starts.
 pub(crate) const PSTATE_CAP_NO_FEEDBACK_MAX: u32 = 5;
 /// The ceiling when `asahi.t8122_pstate_cap` is not given: all eight states where the device
-/// tree marks its SoC die key list complete (`apple,soc-die-keys-complete`) and the thermal limit
-/// is on, so the ceiling is only reached while the limit reads a usable temperature and the
-/// runtime cap otherwise stays at [`PSTATE_FALLBACK`]; [`PSTATE_CAP`] everywhere else, which
-/// needs no feedback.
-pub(crate) fn default_pstate_cap(die_keys_complete: bool, feedback: Feedback) -> u32 {
-    if die_keys_complete && feedback == Feedback::On {
+/// tree describes the thermal limit (`limit_trip`, the passive trip of the GPU's thermal zone,
+/// `m3_thermal_policy::LimitTrip`) and the limit is on, so the ceiling is only reached while the
+/// limit reads a usable temperature and the runtime cap otherwise stays at [`PSTATE_FALLBACK`];
+/// [`PSTATE_CAP`] everywhere else, which needs no feedback.
+pub(crate) fn default_pstate_cap(limit_trip: bool, feedback: Feedback) -> u32 {
+    if limit_trip && feedback == Feedback::On {
         PSTATE_CAP_MAX
     } else {
         PSTATE_CAP
@@ -413,10 +413,10 @@ mod tests {
     const FEEDBACK: [Feedback; 3] = [Feedback::Off, Feedback::Hold, Feedback::On];
 
     #[test]
-    fn the_default_ceiling_follows_the_complete_die_keys_and_the_given_cap_overrides_it() {
+    fn the_default_ceiling_follows_the_limit_trip_and_the_given_cap_overrides_it() {
         for feedback in FEEDBACK {
-            // Without a complete die key list the old default stays whatever the thermal limit
-            // is.
+            // Without a limit trip in the device tree the old default stays whatever the thermal
+            // limit is.
             assert_eq!(default_pstate_cap(false, feedback), 2);
         }
         assert_eq!(default_pstate_cap(true, Feedback::Off), 2);
@@ -431,7 +431,7 @@ mod tests {
             assert_eq!(resolve_with(&raw, 8).unwrap().pstate_cap, cap);
         }
         // The default ceiling is a ceiling only: the runtime cap stays at the fallback without
-        // a usable reading, so the complete-keys default raises nothing by itself.
+        // a usable reading, so the limit trip's default raises nothing by itself.
         let u = pstate_cap_use(default_pstate_cap(true, Feedback::On), Feedback::On);
         assert_eq!(u, CapUse { ceiling: 8, fallback: 2, ranges: true });
     }

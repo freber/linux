@@ -16,11 +16,12 @@
 //! | `asahi.t8122_sgx_setup` | `t6030`: SGX+0xd14000 = 0x70001 | `none` |
 //! | `asahi.t8122_unit_mask_a` | `0x700000003` | nonzero, within `0x700000003` |
 //! | `asahi.t8122_unit_mask_b` | `0x7` | nonzero, within `0x7` |
-//! | `asahi.t8122_pstate_cap` | `8` with `apple,soc-die-keys-complete` and `asahi.m3_thermal=on`, else `2` | 1 to 5; 6 to 8 with `asahi.m3_thermal=on` |
+//! | `asahi.t8122_pstate_cap` | `8` with a GPU thermal zone trip and `asahi.m3_thermal=on`, else `2` | 1 to 5; 6 to 8 with `asahi.m3_thermal=on` |
 //!
-//! Where the device tree marks its SoC die key list complete (`apple,soc-die-keys-complete`, as
-//! the J615 tree does) states 6 to 8 are the default ceiling and need no parameter; the
-//! parameters only override. A T8122 without the property keeps the ceiling of 2.
+//! Where the device tree describes the thermal limit as a passive trip on the GPU's thermal zone
+//! (a zone whose `thermal-sensors` names the GPU node, as the J615 tree has) states 6 to 8 are
+//! the default ceiling and need no parameter; the parameters only override. A T8122 without
+//! such a trip keeps the ceiling of 2.
 //!
 //! A cap above 2 is the thermal limit's ceiling (`m3_thermal`), not a fixed cap: the runtime
 //! cap starts at 2 and rises above it only while `asahi.m3_thermal` is on (the default) and the
@@ -43,7 +44,7 @@ use crate::{
     m3::m3_adt_config::T8122_IO_MAPPINGS,
     m3::m3_init_storage::{self as storage, IoMap},
     m3::m3_soc::{IoMapping, Soc, T8122_HWDATA_B},
-    m3::m3_thermal_policy::ThermalMode,
+    m3::m3_thermal_policy::{limit_trip, LimitTrip, ThermalMode},
     pgtable::{prot, Prot},
     m3::t8122_knobs::{
         self as knobs, CapUse, ClockGen, Feedback, Start, Values, CLOCK_GEN_E1C, CLOCK_GEN_E5C,
@@ -167,7 +168,7 @@ const _: () = {
 
 /// The values of one armed boot.
 #[derive(Copy, Clone, Debug)]
-pub(crate) struct Experiment(Values, bool);
+pub(crate) struct Experiment(Values, Option<LimitTrip>);
 
 /// Whether `soc` is the T8122 table.
 pub(crate) fn is_t8122(soc: &Soc) -> bool {
@@ -242,9 +243,9 @@ impl Experiment {
         self.0.sgx_setup
     }
 
-    /// Whether the device tree marks its SoC die key list complete
-    /// (`apple,soc-die-keys-complete`).
-    pub(crate) fn die_keys_complete(&self) -> bool {
+    /// The thermal limit's threshold from the GPU thermal zone's passive trip, if the device
+    /// tree describes one the limit can follow.
+    pub(crate) fn limit_trip(&self) -> Option<LimitTrip> {
         self.1
     }
 
@@ -325,14 +326,27 @@ pub(crate) fn arm(dev: &device::Device, soc: &Soc) -> Result<Option<Experiment>>
         dev_err!(dev, "M3 G15G start: refused: the T8122 table is not the one this experiment expects\n");
         return Err(ENODEV);
     }
-    // Where the device tree marks its SoC die key list complete the ceiling defaults to all
-    // eight states. The hwmon driver then registers the SoC die zone only with every listed key
-    // present, and the runtime cap still starts at and falls back to 2 and rises only while the
-    // thermal limit reads a usable temperature from that zone. Elsewhere, or with the limit not
-    // on, the default is the old 2. `asahi.t8122_pstate_cap` overrides either.
+    // Where the device tree describes the thermal limit, as a passive trip on the GPU's thermal
+    // zone, the ceiling defaults to all eight states and the trip gives the limit's threshold.
+    // The runtime cap still starts at and falls back to 2 and rises only while the limit reads a
+    // usable SoC die temperature. Elsewhere, or with the limit not on, the default is the old 2.
+    // `asahi.t8122_pstate_cap` overrides either.
     let mode = thermal_mode();
-    let die_keys_complete = crate::m3::m3_board::soc_die_keys_complete();
-    let default_cap = knobs::default_pstate_cap(die_keys_complete, feedback(mode));
+    let trip = crate::m3::m3_board::gpu_limit_trip(dev);
+    let limit = trip.and_then(|(temperature, hysteresis)| limit_trip(temperature, hysteresis));
+    if let (Some((temperature, hysteresis)), None) = (trip, limit) {
+        dev_warn!(
+            dev,
+            "M3 G15G start: the GPU thermal zone's passive trip ({} mC, hysteresis {} mC) is not whole degrees within {}..={} C and a gap of {}..={} C; it is not used, so the ceiling stays 2\n",
+            temperature,
+            hysteresis,
+            crate::m3::m3_thermal_policy::THERMAL_HOT_MIN,
+            crate::m3::m3_thermal_policy::THERMAL_HOT_MAX,
+            crate::m3::m3_thermal_policy::COOL_GAP_MIN,
+            crate::m3::m3_thermal_policy::COOL_GAP_MAX
+        );
+    }
+    let default_cap = knobs::default_pstate_cap(limit.is_some(), feedback(mode));
     let v = knobs::resolve_with(&raw, default_cap).map_err(|refusal| {
         dev_err!(
             dev,
@@ -345,7 +359,7 @@ pub(crate) fn arm(dev: &device::Device, soc: &Soc) -> Result<Option<Experiment>>
     // A cap above the no-feedback limit is the thermal limit's ceiling. Without the limit on it
     // is lowered to the no-feedback limit (below), so the GPU still starts.
     let u = knobs::pstate_cap_use(v.pstate_cap, feedback(mode));
-    let e = Experiment(v, die_keys_complete);
+    let e = Experiment(v, limit);
     dev_warn!(
         dev,
         "M3 G15G start: armed (board default or asahi.t8122_start=1, boot loader handoff admitted): initdata_version={:#018x} fender={:#x} clkgen={} sgx_setup={} unit_mask_a={:#x} unit_mask_b={:#x} pstate_cap={}\n",

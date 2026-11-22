@@ -98,34 +98,56 @@ pub(crate) const COOL_GAP_DEFAULT: u64 = 10;
 pub(crate) const COOL_GAP_MIN: u64 = 3;
 pub(crate) const COOL_GAP_MAX: u64 = 10;
 
-/// Default `hot` and cool gap where the device tree marks the SoC die key list of a T8122
-/// complete (`apple,soc-die-keys-complete`): 90 C with a gap of 3 C. On a J615 this held a 600 s
-/// GPU load with the hottest GPU key at 93.8 C and no missed frames, at 289 fps against 218 fps
-/// for 80 C with a gap of 10 C (85 C with a gap of 10 C, which never left state 2 under a
-/// sustained load, gave 272 fps). 92 C lets the GPU keys pass the 94 C die target of the boot
-/// firmware's tree. `critical` is then 98 C, below the 110 C critical trip of the CPU thermal
-/// zones.
-pub(crate) const DIE_KEYS_HOT_DEFAULT: u64 = 90;
-pub(crate) const DIE_KEYS_COOL_GAP_DEFAULT: u64 = 3;
-const _: () = {
-    assert!(DIE_KEYS_HOT_DEFAULT >= THERMAL_HOT_MIN && DIE_KEYS_HOT_DEFAULT <= THERMAL_HOT_MAX);
-    assert!(DIE_KEYS_COOL_GAP_DEFAULT >= COOL_GAP_MIN && DIE_KEYS_COOL_GAP_DEFAULT <= COOL_GAP_MAX);
-};
+/// The thermal limit's threshold as the device tree describes it: the passive trip of the GPU's
+/// thermal zone, the zone under `/thermal-zones` whose `thermal-sensors` names the GPU node. Its
+/// temperature is `hot` and its hysteresis the cool gap, in degrees Celsius, so the limit lowers
+/// the cap at or above the trip and raises it again at or below the trip minus the hysteresis,
+/// as a passive trip means to the thermal core. `critical` stays [`CRITICAL_ABOVE_MC`] above
+/// `hot`. Only a tree that describes the limit this way raises the T8122 ceiling above 2
+/// (`t8122_knobs::default_pstate_cap`).
+///
+/// The J615 tree gives 90 C with a hysteresis of 3 C. On a J615 with the 14.7 firmware this
+/// held a 600 s GPU load with the hottest GPU key at 93.8 C and no missed frames, at 289 fps
+/// against 218 fps for 80 C with a gap of 10 C (85 C with a gap of 10 C, which never left state
+/// 2 under a sustained load, gave 272 fps). 92 C let the GPU keys pass the 94 C GPU die target
+/// in that firmware's ADT. `critical` is then 98 C, below the 110 C critical trip of the CPU
+/// thermal zones.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LimitTrip {
+    /// `hot`, in degrees Celsius.
+    pub(crate) hot_c: u64,
+    /// The cool gap, in degrees Celsius.
+    pub(crate) gap_c: u64,
+}
+
+/// The limit trip of a passive trip with `temperature` and `hysteresis` in millidegrees Celsius,
+/// or `None` when either is not a whole number of degrees inside the bounds of
+/// `asahi.m3_thermal_hot` and `asahi.m3_thermal_cool_gap`. A trip the limit cannot follow as
+/// written raises nothing: the boot keeps the general defaults and the ceiling of 2.
+pub(crate) fn limit_trip(temperature_mc: u32, hysteresis_mc: u32) -> Option<LimitTrip> {
+    if temperature_mc % 1000 != 0 || hysteresis_mc % 1000 != 0 {
+        return None;
+    }
+    let hot_c = u64::from(temperature_mc / 1000);
+    let gap_c = u64::from(hysteresis_mc / 1000);
+    let usable = (THERMAL_HOT_MIN..=THERMAL_HOT_MAX).contains(&hot_c)
+        && (COOL_GAP_MIN..=COOL_GAP_MAX).contains(&gap_c);
+    usable.then_some(LimitTrip { hot_c, gap_c })
+}
+
 /// Value of `asahi.m3_thermal_hot` and `asahi.m3_thermal_cool_gap` while they are not given.
 pub(crate) const THRESHOLD_UNSET: u64 = u64::MAX;
 
 /// The `hot` and cool gap in degrees Celsius that a boot uses before clamping: each given
-/// parameter as it is, else the default of a T8122 whose device tree marks its SoC die key list
-/// complete (`die_keys_complete`) or the general default.
+/// parameter as it is, else the GPU thermal zone's trip (`trip`) or the general default.
 pub(crate) fn resolve_thresholds(
     hot_param: u64,
     gap_param: u64,
-    die_keys_complete: bool,
+    trip: Option<LimitTrip>,
 ) -> (u64, u64) {
-    let (hot, gap) = if die_keys_complete {
-        (DIE_KEYS_HOT_DEFAULT, DIE_KEYS_COOL_GAP_DEFAULT)
-    } else {
-        (THERMAL_HOT_DEFAULT, COOL_GAP_DEFAULT)
+    let (hot, gap) = match trip {
+        Some(trip) => (trip.hot_c, trip.gap_c),
+        None => (THERMAL_HOT_DEFAULT, COOL_GAP_DEFAULT),
     };
     (
         if hot_param == THRESHOLD_UNSET { hot } else { hot_param },
@@ -997,22 +1019,44 @@ mod tuning_tests {
     #[test]
     fn the_defaults_follow_the_device_tree_and_the_parameters_override_them() {
         let unset = THRESHOLD_UNSET;
-        assert_eq!(resolve_thresholds(unset, unset, false), (80, 10));
-        assert_eq!(resolve_thresholds(unset, unset, true), (90, 3));
+        let j615 = limit_trip(90_000, 3_000);
+        assert_eq!(j615, Some(LimitTrip { hot_c: 90, gap_c: 3 }));
+        assert_eq!(resolve_thresholds(unset, unset, None), (80, 10));
+        assert_eq!(resolve_thresholds(unset, unset, j615), (90, 3));
         // A parameter replaces only its own default.
-        assert_eq!(resolve_thresholds(85, unset, true), (85, 3));
-        assert_eq!(resolve_thresholds(unset, 10, true), (90, 10));
-        assert_eq!(resolve_thresholds(85, 10, false), (85, 10));
-        assert_eq!(resolve_thresholds(0, 0, true), (0, 0));
+        assert_eq!(resolve_thresholds(85, unset, j615), (85, 3));
+        assert_eq!(resolve_thresholds(unset, 10, j615), (90, 10));
+        assert_eq!(resolve_thresholds(85, 10, None), (85, 10));
+        assert_eq!(resolve_thresholds(0, 0, j615), (0, 0));
         // Both defaults are inside their bounds, so nothing is clamped or logged.
-        let (hot, gap) = resolve_thresholds(unset, unset, true);
+        let (hot, gap) = resolve_thresholds(unset, unset, j615);
         assert_eq!(clamp_thresholds(hot, gap), (90_000, 3_000, false));
-        let (hot, gap) = resolve_thresholds(unset, unset, false);
+        let (hot, gap) = resolve_thresholds(unset, unset, None);
         assert_eq!(clamp_thresholds(hot, gap), (80_000, 10_000, false));
         // At 90 C with a gap of 3 C the cap is raised at or below 87 C and critical is 98 C.
         let mut p = Policy::new(true, 2, 8, 90_000);
         p.set_thresholds(90_000, 3_000);
         assert_eq!(p.thresholds(), (87_000, 90_000, 98_000));
+        // A lower trip, such as one under an 88 C die target, moves critical with it.
+        let lower = limit_trip(84_000, 3_000);
+        assert_eq!(resolve_thresholds(unset, unset, lower), (84, 3));
+    }
+
+    #[test]
+    fn a_trip_the_limit_cannot_follow_as_written_is_not_used() {
+        // Whole degrees inside both bounds only.
+        assert_eq!(limit_trip(40_000, 3_000), Some(LimitTrip { hot_c: 40, gap_c: 3 }));
+        assert_eq!(limit_trip(92_000, 10_000), Some(LimitTrip { hot_c: 92, gap_c: 10 }));
+        assert_eq!(limit_trip(39_000, 3_000), None);
+        assert_eq!(limit_trip(93_000, 3_000), None);
+        assert_eq!(limit_trip(98_000, 3_000), None);
+        assert_eq!(limit_trip(90_000, 2_000), None);
+        assert_eq!(limit_trip(90_000, 11_000), None);
+        assert_eq!(limit_trip(90_000, 0), None);
+        assert_eq!(limit_trip(90_500, 3_000), None);
+        assert_eq!(limit_trip(90_000, 3_500), None);
+        assert_eq!(limit_trip(0, 0), None);
+        assert_eq!(limit_trip(u32::MAX, 3_000), None);
     }
 
     #[test]

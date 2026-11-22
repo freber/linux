@@ -592,16 +592,16 @@ unsafe extern "C" fn get_threshold_param(
 
 /// `asahi.m3_thermal_hot`: the SoC die temperature (degrees Celsius) at or above which the thermal
 /// limit lowers the runtime cap, clamped to [`THERMAL_HOT_MIN`]..=[`THERMAL_HOT_MAX`]. Only an
-/// override: unset it is 90 on a T8122 whose device tree marks its SoC die key list complete
-/// (`apple,soc-die-keys-complete`) and 80 otherwise (`m3_thermal_policy::resolve_thresholds`).
+/// override: unset it is the temperature of the GPU thermal zone's passive trip where the device
+/// tree describes one (90 on the J615) and 80 otherwise (`m3_thermal_policy::resolve_thresholds`).
 /// Writable at runtime through sysfs. The thermal limit picks a new value up at its next update.
 static M3_THERMAL_HOT: AtomicU64 = AtomicU64::new(THRESHOLD_UNSET);
 m3_param!("m3_thermal_hot", M3_THERMAL_HOT, parse_u64, 0o644, Some(get_threshold_param));
 
 /// `asahi.m3_thermal_cool_gap`: how far below `hot` (degrees Celsius) the die must be before the
 /// thermal limit raises the runtime cap again, clamped to [`COOL_GAP_MIN`]..=[`COOL_GAP_MAX`].
-/// Only an override: unset it is 3 on a T8122 whose device tree marks its SoC die key list
-/// complete and 10 otherwise. Writable at runtime through sysfs, like `asahi.m3_thermal_hot`.
+/// Only an override: unset it is that trip's hysteresis (3 on the J615) and 10 otherwise.
+/// Writable at runtime through sysfs, like `asahi.m3_thermal_hot`.
 static M3_THERMAL_COOL_GAP: AtomicU64 = AtomicU64::new(THRESHOLD_UNSET);
 m3_param!("m3_thermal_cool_gap", M3_THERMAL_COOL_GAP, parse_u64, 0o644, Some(get_threshold_param));
 
@@ -690,8 +690,8 @@ m3_param!("t8122_unit_mask_a", T8122_UNIT_MASK_A, parse_t8122_number);
 static T8122_UNIT_MASK_B: AtomicU64 = AtomicU64::new(T8122_UNSET);
 m3_param!("t8122_unit_mask_b", T8122_UNIT_MASK_B, parse_t8122_number);
 /// `asahi.t8122_pstate_cap=N`: the highest performance state the T8122 firmware may use, 1 to 8.
-/// Only an override: unset it is 8 where the device tree marks its SoC die key list complete
-/// (`apple,soc-die-keys-complete`) and the thermal limit is on, else 2
+/// Only an override: unset it is 8 where the device tree describes the thermal limit as a
+/// passive trip on the GPU's thermal zone and the limit is on, else 2
 /// (`t8122_knobs::default_pstate_cap`). The runtime cap starts at and falls back to 2; with
 /// `asahi.m3_thermal=on` it may rise to the cap on usable die temperatures. 6 to 8 need `on`:
 /// with `hold` or `off` they are lowered to 5 (`t8122_knobs::pstate_cap_use`).

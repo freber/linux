@@ -23,26 +23,81 @@ pub(crate) fn board_is(compatible: &[u8]) -> bool {
     board.split(|b| *b == 0).any(|s| s == compatible)
 }
 
-/// Whether the device tree marks its SoC die key list complete: a node that has the
-/// `apple,soc-die-keys-complete` property (the SMC hwmon node of a board whose firmware provides
-/// every key in `apple,soc-die-keys`). The hwmon driver then registers the `macsmc_soc_die`
-/// thermal zone only when every listed key is present. The thermal limit keeps the runtime cap
-/// at its fallback without a usable reading of that zone, so this being true raises nothing by
-/// itself.
-pub(crate) fn soc_die_keys_complete() -> bool {
-    // SAFETY: the property name is NUL-terminated; the lookup takes a node reference or returns
-    // NULL. `NodeRef` releases it.
-    let np = unsafe {
-        bindings::of_find_node_with_property(
-            core::ptr::null_mut(),
-            c_str!("apple,soc-die-keys-complete").as_char_ptr(),
-        )
-    };
-    if np.is_null() {
-        return false;
+/// The passive trip of the GPU's thermal zone, as (temperature, hysteresis) in millidegrees
+/// Celsius: the first zone under `/thermal-zones` whose `thermal-sensors` names the GPU node
+/// `dev`, then the first trip of that zone with type "passive". `None` when the device tree
+/// describes no such zone or trip, or the trip lacks either value. The thermal limit applies the
+/// trip itself (`m3_thermal_policy::LimitTrip`); the zone only describes it.
+pub(crate) fn gpu_limit_trip(dev: &device::Device) -> Option<(u32, u32)> {
+    // SAFETY: `dev` is a valid device, so its `of_node` field may be read; the pointer is only
+    // compared, never dereferenced.
+    let gpu = unsafe { (*dev.as_raw()).of_node };
+    if gpu.is_null() {
+        return None;
     }
-    drop(NodeRef(np));
-    true
+    let zones = NodeRef::find(c_str!("/thermal-zones"))?;
+    let mut zone: *mut bindings::device_node = core::ptr::null_mut();
+    loop {
+        // SAFETY: `zones` holds a node reference; `of_get_next_child` releases the reference to
+        // the previous child and returns the next one with a reference taken, or NULL.
+        zone = unsafe { bindings::of_get_next_child(zones.0, zone) };
+        if zone.is_null() {
+            return None;
+        }
+        // SAFETY: `zone` holds a reference; `of_parse_phandle` returns an owned reference or
+        // NULL, which `NodeRef` releases.
+        let sensor = unsafe {
+            bindings::of_parse_phandle(zone, c_str!("thermal-sensors").as_char_ptr(), 0)
+        };
+        let is_gpu = sensor == gpu;
+        if !sensor.is_null() {
+            drop(NodeRef(sensor));
+        }
+        if is_gpu {
+            break;
+        }
+    }
+    let zone = NodeRef(zone);
+    // SAFETY: `zone` holds a reference; the lookup returns an owned reference or NULL.
+    let trips = unsafe { bindings::of_get_child_by_name(zone.0, c_str!("trips").as_char_ptr()) };
+    if trips.is_null() {
+        return None;
+    }
+    let trips = NodeRef(trips);
+    let mut trip: *mut bindings::device_node = core::ptr::null_mut();
+    loop {
+        // SAFETY: as for the zones above.
+        trip = unsafe { bindings::of_get_next_child(trips.0, trip) };
+        if trip.is_null() {
+            return None;
+        }
+        let mut kind: *const core::ffi::c_char = core::ptr::null();
+        // SAFETY: `trip` holds a reference; on success `kind` points to the property's
+        // NUL-terminated value, which lives as long as the node.
+        let passive = unsafe {
+            bindings::of_property_read_string(trip, c_str!("type").as_char_ptr(), &mut kind) == 0
+                && CStr::from_char_ptr(kind).to_bytes() == b"passive"
+        };
+        if !passive {
+            continue;
+        }
+        let trip = NodeRef(trip);
+        let read = |name: &CStr| {
+            let mut value = 0u32;
+            // SAFETY: `trip` holds a reference; exactly one cell is written to `value`.
+            let ret = unsafe {
+                bindings::of_property_read_variable_u32_array(
+                    trip.0,
+                    name.as_char_ptr(),
+                    &mut value,
+                    1,
+                    0,
+                )
+            };
+            (ret >= 0).then_some(value)
+        };
+        return Some((read(c_str!("temperature"))?, read(c_str!("hysteresis"))?));
+    }
 }
 
 /// Whether the boot loader handed this GPU over: the GPU node carries the boot loader's

@@ -22,7 +22,7 @@ use crate::{
     m3::m3_init_storage as storage,
     m3::m3_memory::Buffer,
     m3::m3_params::{self, G15Debug, InitDataParam},
-    m3::m3_thermal_policy::ThermalMode,
+    m3::m3_thermal_policy::{LimitTrip, ThermalMode},
     m3::m3_soc::{IoMapping, PstateTable, Soc},
     m3::t8122_hwdata,
     m3::t8122_start::Experiment,
@@ -164,9 +164,9 @@ pub(crate) struct PstatePolicy {
     pub(crate) freqs: [u32; 16],
     /// `asahi.m3_thermal`.
     pub(crate) thermal: ThermalMode,
-    /// Whether the device tree marks this T8122's SoC die key list complete
-    /// (`apple,soc-die-keys-complete`): it selects the default thresholds of the thermal limit.
-    pub(crate) die_keys_complete: bool,
+    /// The thermal limit's threshold from the GPU thermal zone's passive trip, where the device
+    /// tree describes one: it selects the default thresholds of the thermal limit.
+    pub(crate) limit_trip: Option<LimitTrip>,
 }
 
 impl PstatePolicy {
@@ -246,7 +246,7 @@ impl PstatePolicy {
             boot_mhz: freqs[boot as usize],
             freqs,
             thermal,
-            die_keys_complete: experiment.is_some_and(|e| e.die_keys_complete()),
+            limit_trip: experiment.and_then(|e| e.limit_trip()),
         })
     }
 }
@@ -431,7 +431,7 @@ impl Contents {
         // The legacy host-only thermal governor must not replace those inputs.
         let pstates = PstatePolicy { table_max: 8, table_max_mhz: 1338,
             max: 8, safe: 8, boot: 1, max_mhz: 1338, safe_mhz: 1338,
-            boot_mhz: freqs[1], freqs, thermal: ThermalMode::Off, die_keys_complete: false };
+            boot_mhz: freqs[1], freqs, thermal: ThermalMode::Off, limit_trip: None };
         let mut images = KVec::new();
         for _ in 0..super::m3_init_26::COUNT { images.push(None, GFP_KERNEL)?; }
         Ok(Self { extended: Some(ExtendedInputs { power, sram_uv, bases }),

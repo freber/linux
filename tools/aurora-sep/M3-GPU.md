@@ -112,11 +112,12 @@ entry remains available. After reboot and desktop login, run
 
 ## J613/J615 temperature-guarded performance ceiling
 
-Where the device tree marks its die key list complete with
-`apple,soc-die-keys-complete` (so far the J615) and `asahi.m3_thermal` is on,
-which is the default, the ceiling is state 8 without any boot option. A T8122
-whose device tree does not have the property, such as J613 and J504, keeps the
-old ceiling of state 2. With the state-2 fallback repair in this driver the ceiling
+Where the device tree describes the GPU's thermal limit as a passive trip on a
+thermal zone whose sensor is the GPU node (so far the J615, `gpu-thermal` at
+90 C with a hysteresis of 3 C) and `asahi.m3_thermal` is on, which is the
+default, the ceiling is state 8 without any boot option and the trip gives the
+limit's threshold. A T8122 whose device tree has no such zone, such as J613 and
+J504, keeps the old ceiling of state 2 with 80 C and 10 C. With the state-2 fallback repair in this driver the ceiling
 is reached only while the governor has usable die-temperature readings. Do not
 apply a higher ceiling to an older kernel: its implementation can also raise the
 boot and sensor-failure cap. `asahi.t8122_pstate_cap` is an override that
@@ -135,7 +136,7 @@ Do not shorten the `apple,soc-die-keys` list in `t8122.dtsi`. These are raw sens
 readings, not a calibration or a hardware safety certification.
 
 States 6 to 8 (up to 1338 MHz, the top of the T8122 table) are the default
-ceiling with the die key list marked complete. They are admitted only with
+ceiling with the GPU thermal zone trip. They are admitted only with
 `asahi.m3_thermal=on`, which is also the default. With `off` or `hold` the
 driver lowers them to 5 with one boot line and the GPU still starts (an unset
 cap with `off` or `hold` stays at 2). Boot, missing readings and the critical
@@ -146,10 +147,11 @@ every retirement with no later batch in flight, whatever `asahi.m3_retire_mmio`
 says, and lets the pipeline drain once the last check is 500 ms old.
 `air-gpu-oneshot.sh` still offers 1 to 5.
 
-The thermal limit's thresholds follow the same rule. With the property the
-runtime cap steps down at 90 C and up again at 87 C (`asahi.m3_thermal_hot` 90,
-`asahi.m3_thermal_cool_gap` 3) and returns to state 2 at 98 C. Without it the
-old 80 C and 10 C apply. Both parameters only override these defaults and can
+The thermal limit's thresholds come from that trip. On the J615 the runtime cap
+steps down at 90 C and up again at 87 C (`asahi.m3_thermal_hot` 90,
+`asahi.m3_thermal_cool_gap` 3) and returns to state 2 at 98 C. Without the zone
+the old 80 C and 10 C apply. A trip that is not whole degrees within 40 to 92 C
+with a hysteresis of 3 to 10 C is not used and the ceiling stays 2. Both parameters only override these defaults and can
 be written at runtime. On a J615 the 90 C and 3 C pair held a 600 s GPU load with
 the hottest GPU key at 93.8 C and no missed frames.
 
